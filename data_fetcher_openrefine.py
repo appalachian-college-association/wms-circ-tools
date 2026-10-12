@@ -21,10 +21,10 @@ Usage examples (same as data_fetcher.py):
 
 import os
 import re
+from datetime import datetime, date
 import argparse
 import paramiko
 from dotenv import load_dotenv
-from datetime import datetime, date
 from sftp_utils import get_credentials, connect_sftp, list_remote_files, print_server_fingerprint
 
 
