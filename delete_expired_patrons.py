@@ -58,9 +58,21 @@ def build_parser():
                    help="Copy barcode to illId field (required for Tipasa libraries only)")
     p.add_argument("--use-source-value", action="store_true",
                         help="Extract FIRST part of pipe-delimited source fields (IdM values)")
+    p.add_argument("--roles-column", default="User_Account_Roles",
+                   help="Column name for WMS staff roles (used by --skip-wms-roles)")
+    p.add_argument("--skip-wms-roles", action="store_true",
+                   help="Exclude expired patrons whose User_Account_Roles is not blank "
+                        "(WMS staff accounts that need manual review)")
+    p.add_argument("--skip-file", type=Path, nargs="?", const=Path("patron_skips.txt"),
+                   default=None, metavar="PATH",
+                   help="Exclude barcodes listed in a tab-delimited skip file (default: patron_skips.txt). "
+                        "Rows whose lib_code column matches this library's symbol apply.")
     p.add_argument("--offline", action="store_true", help="Skip SFTP download and use existing file in patrons/downloads")
     p.add_argument("--upload", action="store_true",
                    help="Upload delete file to /xfer/wms/in/pdelete")
+    p.add_argument("--upload-file", type=Path, default=None, metavar="PATH",
+                   help="Upload an already-built (e.g. hand-edited) delete file as-is and exit: "
+                        "no download, no filtering. Still asks for confirmation.")
     return p
 
 
@@ -151,6 +163,36 @@ def parse_expiration_date(date_str: Optional[str]) -> pd.Timestamp:
         ) from e
 
 
+def load_skip_barcodes(skip_file: Path, symbol: str) -> set[str]:
+    """
+    Read barcodes to exclude from a tab-delimited skip file (patron_skips.txt layout).
+
+    The file must have a ``barcode`` column. If it also has a ``lib_code`` column,
+    only rows whose lib_code matches ``symbol`` (case-insensitive) or is blank are
+    used, so one file can hold skips for several libraries.
+
+    Returns:
+        Set of barcodes (stripped strings) to exclude. Empty set if the file has
+        no matching rows.
+    """
+    if not skip_file.exists():
+        raise FileNotFoundError(f"Skip file not found: {skip_file}")
+
+    df = pd.read_csv(skip_file, sep="\t", dtype=str, keep_default_na=False,
+                     comment="#", skip_blank_lines=True, encoding="utf-8")
+    df.columns = [c.strip() for c in df.columns]
+    if "barcode" not in df.columns:
+        raise KeyError(f"Skip file {skip_file} has no 'barcode' column")
+
+    if "lib_code" in df.columns:
+        lib = df["lib_code"].str.strip().str.upper()
+        df = df[(lib == symbol.upper()) | (lib == "")]
+
+    barcodes = {b for b in df["barcode"].str.strip() if b}
+    logger.info(f"Skip file {skip_file}: {len(barcodes):,} barcode(s) to exclude for {symbol}")
+    return barcodes
+
+
 def generate_delete_file(
     patron_file_path: Path,
     headers: list[str],
@@ -161,11 +203,18 @@ def generate_delete_file(
     out_dir: Path,
     symbol: str,
     sync_illid: bool = False,
-    use_source_value: bool = False
+    use_source_value: bool = False,
+    skip_wms_roles: bool = False,
+    roles_col: str = "User_Account_Roles",
+    skip_barcodes: Optional[set[str]] = None
 ) -> Path:
     """
     Generate delete file from patron file, filtering by expiration date.
-    
+
+    Rows with a blank barcode are always dropped: OCLC reports usually contain
+    one incomplete stub row with no barcode, and a delete row without a barcode
+    is meaningless.
+
     Args:
         patron_file_path: Path to downloaded patron data
         headers: List of output column headers
@@ -177,28 +226,71 @@ def generate_delete_file(
         symbol: Library symbol for filename
         sync_illid: If True, copy barcode to illId for Tipasa libraries
         use_source_value: If True, copy userIdAtSource and sourceSystem
-        
+        skip_wms_roles: If True, drop rows whose roles_col is not blank
+        roles_col: Name of the WMS roles column
+        skip_barcodes: Barcodes to drop regardless of expiration
+
     Returns:
         Path to generated delete file
-        
+
     Raises:
         KeyError: If required columns not found in file
     """
     # Read delimited text preserving all strings exactly (including leading zeros)
     df = safe_read_txt(patron_file_path)
-    
+
     # Verify required columns exist
     if expiration_col not in df.columns:
         raise KeyError(f"Column not found in text: {expiration_col}")
     if barcode_col not in df.columns:
         raise KeyError(f"Column not found in text: {barcode_col}")
-    
+
     # Parse expiration dates and filter
     df[expiration_col] = pd.to_datetime(df[expiration_col], errors="coerce").dt.normalize()
     expired_df = df[df[expiration_col] < cutoff_date]
-    
+
     logger.info(f"Text rows: {len(df):,}; expired patrons: {len(expired_df):,}")
     logger.info(f"Cutoff date: {cutoff_date.strftime('%Y-%m-%d')}")
+
+    # Always drop rows with no barcode (OCLC's incomplete stub row)
+    barcodes = expired_df[barcode_col].fillna("").astype(str).str.strip()
+    blank_mask = barcodes == ""
+    if blank_mask.any():
+        logger.warning(f"Dropping {int(blank_mask.sum()):,} expired row(s) with a blank barcode")
+        expired_df = expired_df[~blank_mask]
+        barcodes = barcodes[~blank_mask]
+
+    # Optionally drop WMS staff accounts (non-blank roles) for manual review
+    if skip_wms_roles:
+        if roles_col not in df.columns:
+            logger.warning(f"Column {roles_col} not found; --skip-wms-roles has no effect")
+        else:
+            roles = expired_df[roles_col].fillna("").astype(str).str.strip()
+            role_mask = roles != ""
+            if role_mask.any():
+                skipped = expired_df.loc[role_mask, barcode_col].astype(str).tolist()
+                logger.warning(
+                    f"Skipping {len(skipped):,} expired patron(s) with WMS roles "
+                    f"(review manually): {', '.join(skipped)}"
+                )
+                expired_df = expired_df[~role_mask]
+                barcodes = barcodes[~role_mask]
+            else:
+                logger.info("No expired patrons with WMS roles")
+
+    # Optionally drop barcodes listed in the skip file
+    if skip_barcodes:
+        skip_mask = barcodes.isin(skip_barcodes)
+        if skip_mask.any():
+            skipped = barcodes[skip_mask].tolist()
+            logger.info(
+                f"Skipping {len(skipped):,} expired patron(s) listed in skip file: {', '.join(skipped)}"
+            )
+            expired_df = expired_df[~skip_mask]
+        else:
+            logger.info("No expired patrons matched the skip file")
+
+    logger.info(f"Delete rows after filtering: {len(expired_df):,}")
     
     # Build output records
     out_rows = []
@@ -250,6 +342,70 @@ def generate_delete_file(
     return out_path
 
 
+def upload_existing_file(args) -> None:
+    """
+    --upload-file mode: sanity-check an already-built delete file and upload it as-is.
+
+    Checks: file exists, is not empty, its header matches the delete headers file
+    (so a raw patron report cannot be uploaded by mistake), and no data row has a
+    blank barcode. The usual upload confirmation prompt still applies.
+    """
+    delete_file: Path = args.upload_file
+    if not delete_file.exists():
+        logger.error("--upload-file not found: %s", delete_file)
+        sys.exit(1)
+    if delete_file.stat().st_size == 0:
+        logger.error("--upload-file is empty: %s", delete_file)
+        sys.exit(1)
+
+    expected_headers = load_headers(Path(args.headers_file))
+    barcode_idx = expected_headers.index("barcode") if "barcode" in expected_headers else 1
+
+    blank_barcode_lines = []
+    row_count = 0
+    with delete_file.open("r", encoding="utf-8") as fh:
+        header = [h.strip() for h in fh.readline().rstrip("\r\n").split("\t")]
+        for line_no, line in enumerate(fh, start=2):
+            if not line.strip():
+                continue
+            row_count += 1
+            fields = line.rstrip("\r\n").split("\t")
+            if len(fields) <= barcode_idx or not fields[barcode_idx].strip():
+                blank_barcode_lines.append(line_no)
+
+    if header != expected_headers:
+        logger.error(
+            "--upload-file header does not match %s (%d columns found, %d expected). "
+            "Is this a formatted delete file?",
+            args.headers_file, len(header), len(expected_headers),
+        )
+        sys.exit(1)
+    if row_count == 0:
+        logger.error("--upload-file has a header but no delete rows: %s", delete_file)
+        sys.exit(1)
+    if blank_barcode_lines:
+        shown = ", ".join(str(n) for n in blank_barcode_lines[:10])
+        more = f" (+{len(blank_barcode_lines) - 10} more)" if len(blank_barcode_lines) > 10 else ""
+        logger.error(
+            "--upload-file has %d row(s) with a blank barcode at line(s) %s%s. "
+            "Remove them and re-run.",
+            len(blank_barcode_lines), shown, more,
+        )
+        sys.exit(1)
+
+    logger.info("Uploading existing delete file as-is: %s (rows: %d)", delete_file, row_count)
+    remote_path = upload_patron_delete(
+        args.lib_code,
+        delete_file,
+        verify_fingerprint=True,
+        require_confirmation=True
+    )
+    if remote_path:
+        logger.info(f"Upload completed successfully: {remote_path}")
+    else:
+        logger.info("Upload cancelled by user")
+
+
 def main():
     """Main execution function."""
     args = build_parser().parse_args()
@@ -281,6 +437,14 @@ def main():
         logger.info(f"Symbol: {symbol}")
         logger.info(f"Institution ID env var: {institution_id_env}")
         logger.info(f"File pattern: {pattern.pattern}")
+
+        # --upload-file: push an existing delete file as-is and stop
+        if args.upload_file is not None:
+            upload_existing_file(args)
+            logger.info("="*60)
+            logger.info("Process completed successfully")
+            logger.info("="*60)
+            return
         
         # Parse expiration cutoff date
         cutoff_date = parse_expiration_date(args.expiration_date)
@@ -356,6 +520,13 @@ def main():
 
         logger.info(f"Institution ID: {institution_id}")
         
+        # Load skip list, if requested
+        skip_barcodes: set[str] = set()
+        if args.skip_file is not None:
+            skip_barcodes = load_skip_barcodes(args.skip_file, symbol)
+        if args.skip_wms_roles:
+            logger.info(f"Excluding expired patrons with values in {args.roles_column}")
+
         # Load headers
         headers = load_headers(headers_file)
         logger.info(f"Loaded headers from {headers_file}: {', '.join(headers)}")
@@ -371,7 +542,10 @@ def main():
             out_dir=processed_dir,
             symbol=symbol,
             sync_illid=args.sync_illid_to_barcode,
-            use_source_value=args.use_source_value
+            use_source_value=args.use_source_value,
+            skip_wms_roles=args.skip_wms_roles,
+            roles_col=args.roles_column,
+            skip_barcodes=skip_barcodes
         )
         
         logger.info(f"Delete file ready: {delete_path}")

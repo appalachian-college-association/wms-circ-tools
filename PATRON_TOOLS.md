@@ -529,7 +529,7 @@ The barcode is unchanged; only the source fields are added.
 
 ## delete_expired_patrons.py - Delete Expired Patrons
 
-Generates patron delete files for accounts expiring before a cutoff date.
+Generates patron delete files for accounts expiring before a cutoff date, with optional filters to keep WMS staff accounts and a skip list out of the file, and uploads the result (or a file you edited by hand) after confirmation.
 
 ### Basic Usage
 
@@ -544,16 +544,77 @@ python delete_expired_patrons.py <lib_code> [options]
 
 | Flag | Type | Description | Default |
 |------|------|-------------|---------|
-| `--offline` | flag | Use existing file in `patrons/downloads/` | Downloads latest file |
-| `--upload` | flag | Upload delete file to `/xfer/wms/in/pdelete` (requires confirmation) | Saves locally only |
-| `--expiration-date` | date | Custom expiration cutoff (YYYY-MM-DD) | Today |
+**Input and filtering**
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
+| `--offline` | flag | Use the newest `ABC.Circulation_Patron_Report_Full.*` in `patrons/downloads/` instead of downloading | Downloads latest file |
+| `--expiration-date` | date | Custom expiration cutoff (YYYY-MM-DD); patrons expiring **before** this date are deleted | Today |
+| `--skip-wms-roles` | flag | Exclude expired patrons whose `User_Account_Roles` is not blank (WMS staff accounts that need manual review). Skipped barcodes are listed in the log | Include them |
+| `--skip-file [PATH]` | path | Exclude barcodes listed in a tab-delimited skip file. With no PATH, uses `patron_skips.txt`. Only rows whose `lib_code` matches the library symbol apply | Off |
+| `--roles-column` | name | Column checked by `--skip-wms-roles` | `User_Account_Roles` |
+
+**Output content**
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
 | `--sync-illid-to-barcode` | flag | Copy barcode to `illId` field (Tipasa libraries only) | Don't sync |
-| `--use-source-value` | flag | Include IdM source fields in delete file | Leave blank |
+| `--use-source-value` | flag | Include IdM source fields (`sourceSystem`, `idAtSource`) in delete file | Leave blank |
+
+**Upload**
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
+| `--upload` | flag | Upload the generated delete file to `/xfer/wms/in/pdelete` (requires confirmation) | Saves locally only |
+| `--upload-file PATH` | path | Upload an already-built delete file as-is and exit (no download, no filtering). Checks the header matches `headers_deletes.txt` and no row has a blank barcode, then asks for confirmation | Off |
+
+**Paths and column names** (rarely needed)
+
+| Flag | Type | Description | Default |
+|------|------|-------------|---------|
 | `--remote-dir` | path | Remote SFTP directory | `/xfer/wms/reports` |
 | `--output-dir` | path | Local output directory | `patrons` |
 | `--headers-file` | path | Path to delete headers file | `headers_deletes.txt` |
 | `--barcode-column` | name | Column name for patron barcode | `Patron_Barcode` |
 | `--expiration-column` | name | Column name for expiration date | `Patron_Expiration_Date` |
+
+### Recommended Workflow
+
+Run the tool in two steps so you can look at the delete file before anything is sent to OCLC.
+
+**Step 1 - Build the delete file (nothing is uploaded)**:
+```bash
+python delete_expired_patrons.py wx_abc --skip-wms-roles --skip-file
+```
+This downloads the latest full patron report, keeps only patrons expiring before today, drops the OCLC stub row with no barcode, leaves out WMS staff accounts and any barcodes in `patron_skips.txt`, and writes `patrons/deletes/ABCpatronsdelete_MMDDYY.txt`. The log lists every barcode that was skipped and why.
+
+**Step 2 - Review** `patrons/deletes/ABCpatronsdelete_MMDDYY.txt` (OpenRefine, Excel, or a text editor). Check the row count against the log, and look at the barcodes reported under *Skipping ... with WMS roles* to decide whether any of those accounts should be deleted after all.
+
+**Step 3 - Upload** (⚠️ permanently deletes patrons). Pick one:
+
+```bash
+# (a) You did not change the file: rebuild from the same download and upload in one go
+python delete_expired_patrons.py wx_abc --offline --skip-wms-roles --skip-file --upload
+
+# (b) You edited the file by hand: upload exactly what you saved
+python delete_expired_patrons.py wx_abc --upload-file patrons/deletes/ABCpatronsdelete_MMDDYY.txt
+```
+Both ask you to type `yes` before uploading.
+
+> **Re-running regenerates the file.** Any run without `--upload-file` rewrites `patrons/deletes/ABCpatronsdelete_MMDDYY.txt` (the date in the name is the cutoff date, so the same name is reused all day). If you removed rows by hand, upload with `--upload-file`; do not run the generator again first, or your edits are lost. Better still, put permanently excluded barcodes in `patron_skips.txt` so the generator leaves them out every time.
+
+### Filtering Rules
+
+Rows are removed from the delete file in this order, and the log reports a count for each step:
+
+| Step | Rule | Always / Optional |
+|------|------|-------------------|
+| 1 | Keep only rows whose `Patron_Expiration_Date` is before the cutoff (`--expiration-date`, default today) | Always |
+| 2 | Drop rows with a **blank barcode**. OCLC full patron reports usually contain one incomplete stub row (no name, no barcode, no source); a delete row without a barcode cannot match anything | Always |
+| 3 | Drop rows whose `User_Account_Roles` is not blank (WMS staff accounts). Their barcodes are written to the log for manual review | `--skip-wms-roles` |
+| 4 | Drop rows whose barcode appears in the skip file for this library symbol | `--skip-file` |
+
+The skip file format is described under [patron_skips.txt](#patron_skipstxt-optional) in Required Files.
 
 ### Examples
 
@@ -567,19 +628,39 @@ Creates `ABCpatronsdelete_MMDDYY.txt` with patrons expiring before today.
 ```bash
 python delete_expired_patrons.py wx_abc --expiration-date 2025-01-15
 ```
-Deletes patrons expiring before January 15, 2025.
+Deletes patrons expiring before January 15, 2025. The output file is named for the cutoff date (`ABCpatronsdelete_011525.txt`).
 
 **Test with existing file (no download)**:
 ```bash
 python delete_expired_patrons.py wx_abc --offline
 ```
-Uses most recent file in `patrons/downloads/`.
+Uses the most recent file in `patrons/downloads/`.
 
-**Upload delete file to OCLC** (⚠️ This permanently deletes patrons):
+**Leave out WMS staff accounts**:
 ```bash
-python delete_expired_patrons.py wx_abc --upload
+python delete_expired_patrons.py wx_abc --skip-wms-roles
+```
+Expired patrons with any value in `User_Account_Roles` stay in WMS. The log shows a line like
+`Skipping 2 expired patron(s) with WMS roles (review manually): w111737, w112744`.
+
+**Leave out barcodes in a skip list**:
+```bash
+python delete_expired_patrons.py wx_abc --skip-file                      # uses patron_skips.txt
+python delete_expired_patrons.py wx_abc --skip-file lists/abc_keep.txt   # a different file
+```
+Only rows whose `lib_code` column equals `ABC` (case-insensitive) are applied, so one `patron_skips.txt` can serve all your libraries.
+
+**Build and upload in one run** (⚠️ This permanently deletes patrons):
+```bash
+python delete_expired_patrons.py wx_abc --skip-wms-roles --skip-file --upload
 ```
 You'll be prompted to type 'yes' to confirm. Shows file statistics before upload.
+
+**Upload a delete file you hand-edited** (⚠️ This permanently deletes patrons):
+```bash
+python delete_expired_patrons.py wx_abc --upload-file patrons/deletes/ABCpatronsdelete_MMDDYY.txt
+```
+Nothing is downloaded or regenerated; the file is uploaded exactly as saved, after the same 'yes' confirmation. The script refuses the file if it is missing or empty, if the header does not match `headers_deletes.txt` (for example a raw patron report), or if any row has a blank barcode.
 
 **For Tipasa libraries (include illId)**:
 ```bash
@@ -628,7 +709,7 @@ Delete files are saved to:
 patrons/
 ├── downloads/              # Downloaded source files
 └── deletes/
-    └── ABCpatronsdelete_MMDDYY.txt  # Generated delete file
+    └── ABCpatronsdelete_MMDDYY.txt  # Generated delete file (MMDDYY = cutoff date; rewritten on every run)
 ```
 
 Logs are saved to:
@@ -639,7 +720,7 @@ logs/
 
 ### Safety Confirmation
 
-When using `--upload`, you'll see a confirmation prompt:
+When using `--upload` or `--upload-file`, you'll see a confirmation prompt:
 
 ```
 ============================================================
@@ -676,6 +757,27 @@ Type 'yes' to upload, 'no' to cancel:
 **"Column not found: Patron_Expiration_Date"**:
 - Your patron file doesn't include expiration dates
 - Ensure you're using a "Full" patron report from OCLC
+
+**"Dropping 1 expired row(s) with a blank barcode"** (warning):
+- Expected. This is the incomplete stub row OCLC includes in most full patron reports; it is removed automatically
+- A larger number means the report itself has patrons without barcodes; check it in OpenRefine before uploading
+
+**"Column User_Account_Roles not found; --skip-wms-roles has no effect"**:
+- The report has no roles column, so staff accounts cannot be detected. Use a current "Full" patron report, or pass `--roles-column` if OCLC renamed the column
+
+**"Skip file not found"** / **"has no 'barcode' column"**:
+- `--skip-file` with no path expects `patron_skips.txt` in the project folder; copy `SAMPLE_patron_skips.txt` to create it
+- The file must be tab-delimited with a header row that includes `barcode` (see Required Files)
+
+**"Skip file patron_skips.txt: 0 barcode(s) to exclude for ABC"**:
+- No row has `lib_code` = `ABC`. The symbol is matched case-insensitively against the `lib_code` column, not against `wx_abc`
+
+**"--upload-file header does not match headers_deletes.txt"**:
+- You pointed `--upload-file` at something other than a generated delete file (for example the raw patron report)
+- The file must start with the 5 columns in `headers_deletes.txt`
+
+**"--upload-file has N row(s) with a blank barcode at line(s) ..."**:
+- Delete the listed lines in the file and run again. Blank lines in the middle of the file are ignored, but a row with fields and no barcode is rejected
 
 ---
 
@@ -920,6 +1022,24 @@ institutionId	barcode	sourceSystem	idAtSource	illId
 
 **Do not modify** this file unless OCLC changes their delete file format.
 
+### patron_skips.txt (optional)
+
+**Purpose**: Barcodes that `delete_expired_patrons.py --skip-file` must never put in a delete file, even when the patron has expired (long-term loans, accounts under review, shared desk logins, and so on).
+
+**Format**: Tab-delimited with a header row. `SAMPLE_patron_skips.txt` shows the layout; copy it to `patron_skips.txt` and replace the placeholder rows.
+
+```
+lib_code	institutionId	barcode	idAtSource	sourceSystem
+ABC	12345	987654321
+ABC	12345	111222333
+DEF	67890	555666777
+```
+
+- `barcode` is the only column the script uses for matching; the others are there so the row is self-describing.
+- `lib_code` is the library **symbol** (`ABC`, matched case-insensitively), not the `wx_abc` login. Rows for other symbols are ignored, so one file can hold skips for every library you manage. A row with a blank `lib_code` applies to every library.
+- Lines starting with `#` and blank lines are ignored.
+- The file is listed in `.gitignore`; keep it out of version control because it names real patrons.
+
 ---
 
 ## patron_updates.txt Format
@@ -1035,7 +1155,7 @@ python circ_patron_reload.py wx_abc --offline
 python delete_expired_patrons.py wx_abc --offline
 ```
 
-`circ_patron_reload.py --offline` looks in both `patrons/downloads/` and `reports/ABC/patrons/` and uses the newest-dated file; on a date tie `patrons/downloads/` wins (so a hand-edited copy saved there overrides the original). Use `--input-file PATH` to name a file explicitly. `delete_expired_patrons.py --offline` still reads only `patrons/downloads/`.
+`circ_patron_reload.py --offline` looks in both `patrons/downloads/` and `reports/ABC/patrons/` and uses the newest-dated file; on a date tie `patrons/downloads/` wins (so a hand-edited copy saved there overrides the original). Use `--input-file PATH` to name a file explicitly. `delete_expired_patrons.py --offline` still reads only `patrons/downloads/`. To upload a delete file you edited by hand, use `delete_expired_patrons.py --upload-file PATH` instead of `--offline`, which would regenerate the file.
 
 This is useful for:
 - Testing your `patron_updates.txt` without re-downloading
@@ -1063,6 +1183,20 @@ Create a shell script to process multiple libraries:
 for lib in wx_abc wx_def wx_xyz; do
     echo "Processing $lib..."
     python circ_patron_reload.py $lib --upload
+done
+```
+
+The same pattern works for expired-patron deletes. Build the files first, review them, then upload in a second pass:
+
+```bash
+# Pass 1: build delete files for review (no upload)
+for lib in wx_abc wx_def wx_xyz; do
+    python delete_expired_patrons.py $lib --skip-wms-roles --skip-file
+done
+
+# Pass 2 (after review): rebuild from the downloaded reports and upload; each one asks for 'yes'
+for lib in wx_abc wx_def wx_xyz; do
+    python delete_expired_patrons.py $lib --offline --skip-wms-roles --skip-file --upload
 done
 ```
 
@@ -1187,6 +1321,7 @@ Logs include:
 - Timestamp for each operation
 - Files downloaded/processed
 - Validation warnings
+- Rows dropped from a delete file and why (blank barcode, WMS roles, skip file), with the skipped barcodes
 - Errors with details
 - Upload confirmations
 

@@ -34,6 +34,7 @@ These tools are designed for library staff working with WMS circulation data, wi
 - **`headers_formattedpatron.txt`** - Column headers for patron reload files (46 fields)
 - **`headers_deletes.txt`** - Column headers for patron delete files (5 fields)
 - **`patron_updates.txt`** - User-supplied file for patron field updates (optional - use headers_formattedpatron.txt column names (except barcodes old/new) and verify/update mapping in circ_patron_reload.py)
+- **`patron_skips.txt`** - User-supplied list of barcodes that `delete_expired_patrons.py --skip-file` must never delete (optional - copy `SAMPLE_patron_skips.txt`; one row per barcode, `lib_code` = library symbol)
 
 📖 **Which file do I need?**
 - **New here, or setting up a machine?** Follow the Quick Start and Common Workflows below.
@@ -189,14 +190,22 @@ python circ_patron_reload.py wx_abc --upload-file patrons/reloads/ABCpatronreloa
 
 ### Delete Expired Patrons
 ```bash
-# Generate delete file for patrons expired before today (no upload)
-python delete_expired_patrons.py wx_abc
+# 1. Build the delete file for patrons expiring before today (no upload).
+#    --skip-wms-roles leaves out WMS staff accounts (User_Account_Roles not blank) for manual review;
+#    --skip-file leaves out barcodes listed in patron_skips.txt. Rows with no barcode are always dropped.
+python delete_expired_patrons.py wx_abc --skip-wms-roles --skip-file
 
-# Use custom expiration date (delete on/after YYYY-MM-DD) (no upload)
-python delete_expired_patrons.py wx_abc --expiration-date 2025-01-15
+# Use a custom cutoff instead of today (deletes patrons expiring BEFORE YYYY-MM-DD)
+python delete_expired_patrons.py wx_abc --expiration-date 2025-01-15 --skip-wms-roles --skip-file
 
-# Upload delete file (requires confirmation)
-python delete_expired_patrons.py wx_abc --upload
+# 2. Review patrons/deletes/ABCpatronsdelete_MMDDYY.txt and the skipped barcodes in logs/
+
+# 3a. Upload: rebuild from the same download and upload (requires confirmation)
+python delete_expired_patrons.py wx_abc --offline --skip-wms-roles --skip-file --upload
+
+# 3b. Or, if you removed rows by hand, upload that file as-is (requires confirmation).
+#     Do not re-run the generator first: it rewrites the file and your edits are lost.
+python delete_expired_patrons.py wx_abc --upload-file patrons/deletes/ABCpatronsdelete_MMDDYY.txt
 ```
 
 ### Review and Delete Blank Patron Records Using check_list.txt Barcode or Email Entries
@@ -240,6 +249,7 @@ These tools include multiple safety checks:
 ✅ **Fingerprint verification** - Ensures connection to legitimate OCLC server  
 ✅ **Data validation** - Checks barcode lengths, formats, and duplicates  
 ✅ **Confirmation prompts** - Requires explicit confirmation for delete operations  
+✅ **Delete-file checks** - Rows with no barcode never reach a delete file; WMS staff accounts and a skip list can be excluded; `--upload-file` refuses a file whose header is not the delete layout  
 ✅ **Detailed logging** - Records all operations with timestamps  
 ✅ **Offline mode** - Test processing with existing files before uploading  
 ✅ **Whitespace trimming** - Prevents phantom mismatches from extra spaces
