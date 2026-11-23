@@ -8,6 +8,8 @@ Comprehensive guide to patron management scripts for OCLC WMS.
 - [circ_patron_reload.py - Patron Reloads](#circ_patron_reloadpy---patron-reloads)
 - [build_patron_updates.py - Updates from Exception Reports](#build_patron_updatespy---updates-from-exception-reports)
 - [check_source.py - Campus Source Values](#check_sourcepy---campus-source-values)
+- [strip_barcode_prefix.py - Remove a Barcode Prefix](#strip_barcode_prefixpy---remove-a-barcode-prefix)
+- [kcu_new_patrons.py - New KCU Patrons from a Workbook](#kcu_new_patronspy---new-kcu-patrons-from-a-workbook)
 - [delete_expired_patrons.py - Delete Expired Patrons](#delete_expired_patronspy---delete-expired-patrons)
 - [idm_blank_patron_tool.py - Blank-Name Patron Review & Delete](#idm_blank_patron_toolpy---blank-name-patron-review--delete)
 - [Required Files](#required-files)
@@ -469,6 +471,8 @@ python check_source.py <lib_code> [options]
 | `--source-system` | text | Campus sourceSystem value | `<SYM>_CAMPUS_SOURCE_SYSTEM` from `.env` |
 | `--exclude-email` | text, repeatable | Address that is never a valid idAtSource | `library@<domain>` |
 | `--include-category` | text, repeatable | Borrower-category substring to include | `Faculty/Staff`, `Student` |
+| `--include-expired` | flag | Also add source values to expired patrons (for libraries that reuse expired records). Do **not** combine the reload with `--use-expiration-date`, which would un-expire them | Expired patrons skipped |
+| `--include-wms-roles` | flag | Also add source values to WMS staff accounts (`User_Account_Roles` not blank) | Staff accounts go to the review file only |
 | `--patron-file` | path | Full patron report to read | Newest `ABC.Circulation_Patron_Report_Full.*` in `patrons/downloads/` or `reports/ABC/patrons/` (same rule as `circ_patron_reload.py --offline`) |
 | `--output-file` | path | Where to write the updates file | `patron_updates.txt` |
 | `--review-dir` | path | Where to write the review file | `patrons/reports/` |
@@ -524,6 +528,149 @@ The barcode is unchanged; only the source fields are added.
 **Many patrons land in `excluded_category`** - check the exact category names in the report (`Patron_Borrower_Category`) and pass `--include-category` for each one you want.
 
 **A patron you expected to reload shows `verified`** - the record already has a campus pair somewhere in its lists; check `current_idAtSource`/`current_sourceSystem` in the report. Only records with **no** campus pair are reloaded.
+
+---
+
+## strip_barcode_prefix.py - Remove a Barcode Prefix
+
+Builds a `patron_updates.txt` that removes a prefix from patron barcodes (e.g. `kc179467` -> `179467`). Use it after a library has moved to campus single sign-on and the prefix is no longer needed for OCLC IDM logins.
+
+OCLC finds the existing record by `idAtSource` + `sourceSystem` and then applies the new barcode, so only patrons that already carry the campus pair are renamed. Run `check_source.py` and reload first.
+
+```bash
+python data_fetcher.py wx_abc --patrons --recent
+python strip_barcode_prefix.py wx_abc --prefix kc --dry-run
+python strip_barcode_prefix.py wx_abc --prefix kc
+python circ_patron_reload.py wx_abc --offline          # reload ONLY the patrons in patron_updates.txt
+# review patrons/reloads/ABCpatronreload.txt, then
+python circ_patron_reload.py wx_abc --upload-file patrons/reloads/ABCpatronreload.txt
+```
+Do not add `--use-expiration-date` to that reload unless you mean to reset every expiration date. Remove `patron_updates.txt` when done.
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--prefix` | Barcode prefix to remove (not case-sensitive); required | - |
+| `--domain` / `--source-system` | Campus domain / sourceSystem | `<SYM>_CAMPUS_DOMAIN` / `<SYM>_CAMPUS_SOURCE_SYSTEM` from `.env` |
+| `--keep-username` | Never change usernames | A username equal to the old barcode becomes the new barcode |
+| `--patron-file` | Full patron report to read | Newest downloaded report |
+| `--output-file` | Where to write the updates file | `patron_updates.txt` |
+| `--review-dir` | Where to write the review file | `patrons/reports/` |
+| `--dry-run` | Print previews and counts; write nothing | Writes files |
+
+**`patron_updates.txt`** columns: `patron_barcode_old, patron_barcode_new, username, idAtSource, sourceSystem`. `username` is blank (left unchanged) when the current username is not the old barcode.
+
+**`patrons/reports/ABC_barcode_prefix_review_YYYYMMDD.txt`** lists prefixed barcodes that were not changed, with the reason:
+
+| Reason | Meaning |
+|--------|---------|
+| no campus idAtSource/sourceSystem pair on the record | OCLC could not match the record, so a new barcode would create a second patron. Add the pair first (`check_source.py`) |
+| barcode after the prefix is not all digits | Not a prefix + ID number barcode; change by hand if needed |
+| new barcode is already used by another patron / would be shared | Resolve the conflict in WMS first |
+
+Expired patrons and WMS staff accounts are included; a barcode change does not depend on either.
+
+---
+
+## kcu_new_patrons.py - New KCU Patrons from a Workbook
+
+A step-by-step runbook for this tool is in [KCU_README.md](KCU_README.md).
+
+Builds an OCLC patron load file (46 columns, tab-delimited) for **new** KCU (KPY) patrons from the "Library Accounts" `.xlsb` workbook the Library Director uploads to OneHub. The other patron scripts start from an OCLC patron report; this one starts from campus data, so it is KCU-specific.
+
+### Configuration
+
+In `.env`:
+```env
+KPY_INSTITUTION_ID=...
+KPY_CAMPUS_DOMAIN=kcu.edu
+KPY_CAMPUS_SOURCE_SYSTEM=https://sts.windows.net/<tenant>/
+ONEHUB_USER=...            # only for --fetch
+ONEHUB_PASSWORD=...        # only for --fetch
+KPY_HOME_BRANCH=...        # WMS branch ID written to every new patron
+KPY_ONEHUB_INBOX=...       # only for --fetch: OneHub folder the workbook arrives in
+KPY_ONEHUB_ARCHIVE=...     # only for --fetch: OneHub folder a processed workbook is moved to
+EXPIRATION_DATE=YYYY-MM-DD # only for --use-expiration-date
+```
+Requires `pyxlsb` (`pip install -r requirements.txt`). `--fetch` also needs `onehub_utils.py`, a local-only helper that is not in this repository; without it, download the workbook by hand and use `--input-file`.
+
+### The Workbook
+
+- **Sheet 1**: one patron per row, with headers `ID#`, `Last:`, `First:`, `Division:`, `Degree:`, `Email:` (`Degree:` is not used).
+- **Sheet 2**: the list behind the `Division:` drop-down. It is read on every run, so a category added there is accepted without a code change. Spelling and capitalization in the load file come from this list (`Affiliated` is the only capitalized one).
+
+Expected file name on OneHub: `MM.DD.YY_Library Accounts<anything>.xlsb`. The downloaded copy is saved as `patrons/downloads/KPY_Library_Accounts_YYYYMMDD.xlsb`.
+
+### Field Mapping
+
+| Load file column | Source |
+|------------------|--------|
+| `givenName` / `familyName` | `First:` / `Last:` (trimmed) |
+| `institutionId` | `KPY_INSTITUTION_ID` |
+| `barcode` | `ID#` - spaces removed, lowercase |
+| `idAtSource` | `Email:` - only when it is exactly one `@KPY_CAMPUS_DOMAIN` address |
+| `sourceSystem` | `KPY_CAMPUS_SOURCE_SYSTEM` - only when `idAtSource` is set |
+| `borrowerCategory` | `Division:` matched (ignoring case) to the Sheet 2 list; `UG` -> `undergrad`, `G1` and `D1` -> `grad` |
+| `oclcExpirationDate` | today + years for the category (below), or `EXPIRATION_DATE` with `--use-expiration-date` |
+| `homeBranch` | `KPY_HOME_BRANCH` |
+| `emailAddress` | `Email:` - spaces removed, lowercase |
+| `username` | same as `barcode` (blank with `--no-username`) |
+| everything else | blank |
+
+| Category | Years | Category | Years |
+|----------|-------|----------|-------|
+| adj fac | 5 | grad | 4 |
+| Affiliated | 1 | reciprocal | 1 |
+| community | 1 | staff | 5 |
+| corporate | 1 | undergrad | 4 |
+| faculty | 5 | | |
+
+A category added to Sheet 2 also needs a line in `EXPIRATION_YEARS` at the top of the script; until then its patrons go to the review file (unless `--use-expiration-date` is used). Registrar-code translations are in `CATEGORY_TRANSLATIONS` in the same place.
+
+### CLI Flags
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `lib_code` | Credential key (used for the OCLC upload and the `KPY_` settings) | `wx_kpy` |
+| `--input-file` | Workbook to read; repeatable, oldest first | Newest Library Accounts `.xlsb` in `patrons/downloads/` or the project root |
+| `--fetch` | Download every waiting workbook from the OneHub folder `KPY_ONEHUB_INBOX`, then move it to `KPY_ONEHUB_ARCHIVE` once the load file is built | Off |
+| `--no-archive` | With `--fetch`: leave the workbook in place on OneHub | Archives |
+| `--include-existing` | Also load rows whose email is already in OCLC under a different barcode | Left out, listed for review |
+| `--no-username` | Leave `username` blank | `username` = ID# |
+| `--barcode-prefix` | Text put in front of ID# for `barcode` and `username` (e.g. `kc`) | None |
+| `--use-expiration-date` | Use `EXPIRATION_DATE` from `.env` for every patron | Calculated per category |
+| `--upload` / `--upload-test` | Upload the load file to OCLC production / test | No upload |
+| `--dry-run` | Preview and counts only; nothing written, archived, or uploaded | Writes files |
+
+### Workflow
+
+```bash
+python onehub_utils.py <KPY_ONEHUB_INBOX>     # optional: list the OneHub folder (read-only connection test)
+python kcu_new_patrons.py --fetch --dry-run   # download + preview; OneHub is left untouched
+python kcu_new_patrons.py --fetch             # build files, then archive the workbook on OneHub
+# review patrons/reloads/KPYnewpatrons_YYYYMMDD.txt, then
+python circ_patron_reload.py wx_kpy --upload-file patrons/reloads/KPYnewpatrons_YYYYMMDD.txt
+```
+Scheduled (unattended) form: `python kcu_new_patrons.py --fetch --upload`. It exits 0 when there is nothing waiting and 1 on any error; on an error the workbook stays in the inbox folder so the next run picks it up.
+
+### Review File
+
+`patrons/reports/KPY_new_patron_review_YYYYMMDD.txt` (tab-delimited): `source_file, row, barcode, familyName, givenName, division, email, loaded, reason`. `row` is the Excel row number.
+
+| `loaded` | Reason |
+|----------|--------|
+| no | No ID#, no name, `Division:` blank or not on the Sheet 2 list, or no expiration rule for the category |
+| no | ID# repeated - the later row is used |
+| yes | `Email:` is blank or not a campus address - loaded **without** `idAtSource`/`sourceSystem` |
+| yes | The same campus email is on more than one row (idAtSource must be unique) - loaded without source values |
+| no | Existing patron - the newest downloaded KPY full patron report already has that email (in the email field or the idAtSource list) under a different barcode. Loading the row could change that patron's barcode and username, so it is left out; `--include-existing` loads it anyway. Run `python data_fetcher.py wx_kpy --patrons --recent` first for a current comparison |
+
+### Troubleshooting
+
+**"OneHub credentials not found"** - add `ONEHUB_USER` and `ONEHUB_PASSWORD` to `.env`.
+
+**"No 'MM.DD.YY_Library Accounts*.xlsb' files waiting"** - the file name on OneHub does not start with a date like `11.20.26_Library Accounts`, or it is not an `.xlsb`. Rename it on OneHub, or download it by hand and use `--input-file`.
+
+**"... is missing column(s)"** - the Sheet 1 headers were changed; the script needs `ID#`, `Last:`, `First:`, `Division:`, `Email:`.
 
 ---
 

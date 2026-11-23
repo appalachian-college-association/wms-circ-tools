@@ -54,7 +54,9 @@ USAGE
                            (default: library@<domain>)
       --include-category   Borrower category substring to include; repeatable
                            (default: "Faculty/Staff" and "Student")
-      --patron-file        Full patron report to read (default: newest in
+      --include-expired    Also add source values to expired patrons
+      --include-wms-roles  Also add source values to WMS staff accounts
+      --patron-file       Full patron report to read (default: newest in
                            patrons/downloads/ or reports/<SYM>/patrons/)
       --output-file        Where to write patron_updates.txt (default: project root)
       --review-dir         Where to write <SYM>_source_review_YYYYMMDD.txt
@@ -152,6 +154,8 @@ class SourceConfig:
     source_system: str
     excluded_emails: list
     include_categories: list
+    include_expired: bool = False    # also add source values to expired patrons
+    include_wms_roles: bool = False  # also add source values to WMS staff accounts
     campus_re: re.Pattern = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -191,7 +195,15 @@ def build_config(args: argparse.Namespace, symbol: str) -> SourceConfig:
     excluded = args.exclude_email if args.exclude_email else [f"library@{domain}"]
     categories = args.include_category if args.include_category else ["Faculty/Staff", "Student"]
 
-    cfg = SourceConfig(domain, source_system, excluded, categories)
+    cfg = SourceConfig(
+        domain, source_system, excluded, categories,
+        include_expired=args.include_expired,
+        include_wms_roles=args.include_wms_roles,
+    )
+    if cfg.include_expired:
+        logger.info("Expired patrons: INCLUDED (--include-expired)")
+    if cfg.include_wms_roles:
+        logger.info("WMS staff accounts: INCLUDED (--include-wms-roles)")
     logger.info("Campus domain: %s", cfg.domain)
     logger.info("Campus sourceSystem: %s", cfg.source_system)
     logger.info("Excluded idAtSource addresses: %s", ", ".join(cfg.excluded_emails) or "(none)")
@@ -255,16 +267,20 @@ def has_verified_pair(id_field, ss_field, cfg: SourceConfig) -> tuple:
 # ---------------------------------------------------------------------------
 
 def _eligibility_status(row: pd.Series, cfg: SourceConfig, today: pd.Timestamp) -> Optional[str]:
-    """Recipe steps 4-6: expired, excluded category, WMS roles. None = still eligible."""
-    expires = pd.to_datetime(row.get(COL_EXPIRATION, ""), errors="coerce")
-    if pd.notna(expires) and expires.normalize() < today:
-        return EXPIRED
+    """
+    Recipe steps 4-6: expired, excluded category, WMS roles. None = still eligible.
+    cfg.include_expired / cfg.include_wms_roles switch off the first / last check.
+    """
+    if not cfg.include_expired:
+        expires = pd.to_datetime(row.get(COL_EXPIRATION, ""), errors="coerce")
+        if pd.notna(expires) and expires.normalize() < today:
+            return EXPIRED
 
     category = str(row.get(COL_CATEGORY, ""))
     if not any(inc in category for inc in cfg.include_categories):
         return EXCLUDED_CATEGORY
 
-    if str(row.get(COL_ROLES, "")).strip():
+    if not cfg.include_wms_roles and str(row.get(COL_ROLES, "")).strip():
         return WMS_ROLES
 
     return None
@@ -447,19 +463,19 @@ def _print_summary(df: pd.DataFrame, lib_code: str, updates_path: Path,
             print(f"  {status:<30}: {n}")
     n_reload = int(df["status"].isin(RELOAD_STATUSES).sum())
     n_review = int(df["status"].isin(REVIEW_STATUSES).sum())
-    print(f"Reload rows -> {updates_path}: {n_reload}")
+    print(f"Reload rows -> {updates_path.as_posix()}: {n_reload}")
     if review_path is not None:
-        print(f"Review rows -> {review_path}: {n_review}")
+        print(f"Review rows -> {review_path.as_posix()}: {n_review}")
     else:
         print(f"Review rows: {n_review}")
 
     if n_reload and not dry_run:
         print()
         print("NEXT STEP:")
-        print(f"  Review {updates_path}, then run:")
+        print(f"  Review {updates_path.as_posix()}, then run:")
         print(f"    python circ_patron_reload.py {lib_code} --offline")
-        print(f"  The reload file will contain ONLY the {n_reload} patron(s) in {updates_path}.")
-        print(f"  Remove {updates_path} when done so it does not filter your next reload.")
+        print(f"  The reload file will contain ONLY the {n_reload} patron(s) in {updates_path.as_posix()}.")
+        print(f"  Remove {updates_path.as_posix()} when done so it does not filter your next reload.")
     print("=" * 60)
     print()
 
@@ -491,6 +507,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--include-category", action="append", metavar="TEXT",
         help="Borrower category substring to include; repeatable "
              "(default: 'Faculty/Staff' and 'Student').",
+    )
+    p.add_argument(
+        "--include-expired", action="store_true",
+        help="Also add source values to EXPIRED patrons (default: expired patrons are skipped).",
+    )
+    p.add_argument(
+        "--include-wms-roles", action="store_true",
+        help="Also add source values to WMS staff accounts (User_Account_Roles not blank). "
+             "Default: staff accounts are listed in the review file only.",
     )
     p.add_argument(
         "--patron-file", type=Path,

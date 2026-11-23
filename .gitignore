@@ -27,7 +27,11 @@ logs/
 patrons/
 reports/
 
+# --- Campus workbooks (patron data) ---
+*.xlsb
+
 # --- Local-only utilities ---
+onehub_utils.py
 lookup.txt
 *.bat
 *.yaml
