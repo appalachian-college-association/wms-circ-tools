@@ -45,6 +45,8 @@ The library uses a template, so the layout should not change.
 - **Sheet 1** - one person per row: `ID#`, `Last:`, `First:`, `Division:`, `Degree:`, `Email:`
 - **Sheet 2** - the list of allowed `Division:` values (it feeds the drop-down on Sheet 1)
 
+`Degree:` is kept so the layout matches the registrar's files. It is not used in the load and may be left blank.
+
 | Workbook | Becomes |
 |----------|---------|
 | `ID#` | barcode and username (spaces removed, lowercase) |
