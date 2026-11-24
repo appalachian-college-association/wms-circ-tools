@@ -22,7 +22,7 @@ These tools are designed for library staff working with WMS circulation data, wi
 - **`build_patron_updates.py`** - Build `patron_updates.txt` from an OCLC upload exception report (COMPLETE_CREATE_FAILURE / username already used)
 - **`check_source.py`** - Find patrons missing campus idAtSource/sourceSystem values; build `patron_updates.txt` for them and a review file for the rest
 - **`strip_barcode_prefix.py`** - Build `patron_updates.txt` that removes a barcode prefix (e.g. `kc179467` -> `179467`) for patrons that already have the campus source pair
-- **`kcu_new_patrons.py`** - Build a load file for NEW KCU (KPY) patrons from the campus "Library Accounts" `.xlsb` workbook (optionally fetched from OneHub)
+- **`kpy_new_patrons.py`** - Build a load file for NEW KCU (KPY) patrons from the campus "Library Accounts" `.xlsb` workbook (optionally fetched from OneHub)
 - **`delete_expired_patrons.py`** - Generate delete files for expired patron accounts
 - **`idm_blank_patron_tool.py`** - Review/delete blank-name "ghost" patron records via the OCLC IDM (SCIM) API (not sFTP)
 
@@ -30,7 +30,7 @@ These tools are designed for library staff working with WMS circulation data, wi
 - **`sftp_utils.py`** - Shared SFTP connection and file transfer functions
 - **`file_utils.py`** - File reading, parsing, and data cleaning utilities
 - **`data_loader.py`** - Upload processed files back to OCLC sFTP
-- **`onehub_utils.py`** - OneHub FTP (TLS) list / download / move-to-archive functions (local-only helper, not in this repository; needed only for `kcu_new_patrons.py --fetch`)
+- **`onehub_utils.py`** - OneHub FTP (TLS) list / download / move-to-archive functions (local-only helper, not in this repository; needed only for `kpy_new_patrons.py --fetch`)
 - **`exception_report.py`** - Parse OCLC load exception reports (error type + the echoed record's fields)
 
 ### Configuration Files
@@ -177,14 +177,14 @@ python circ_patron_reload.py wx_abc --upload-file patrons/reloads/ABCpatronreloa
 
 ### Load New KCU Patrons from the Library Accounts Workbook
 ```bash
-# Needs the KPY_ settings in .env - see KCU_README.md and kcu_sample.env
+# Needs the KPY_ settings in .env - see KPY_README.md and kpy_sample.env
 # Preview, then build from the newest workbook in patrons/downloads/ or the project root
-python kcu_new_patrons.py --dry-run
-python kcu_new_patrons.py
+python kpy_new_patrons.py --dry-run
+python kpy_new_patrons.py
 
 # Or pull the waiting workbook(s) from the OneHub folder KPY_ONEHUB_INBOX first (needs ONEHUB_USER / ONEHUB_PASSWORD);
 # after the load file is built they are moved to KPY_ONEHUB_ARCHIVE
-python kcu_new_patrons.py --fetch
+python kpy_new_patrons.py --fetch
 
 # Review patrons/reloads/KPYnewpatrons_YYYYMMDD.txt and patrons/reports/KPY_new_patron_review_YYYYMMDD.txt, then upload
 python circ_patron_reload.py wx_kpy --upload-file patrons/reloads/KPYnewpatrons_YYYYMMDD.txt

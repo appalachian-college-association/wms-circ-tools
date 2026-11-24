@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-kcu_new_patrons.py
+kpy_new_patrons.py
 ------------------
 Build an OCLC patron load file (tab-delimited, 46 columns) for NEW Kentucky
 Christian University (KPY) patrons from the "Library Accounts" .xlsb workbook
@@ -44,11 +44,11 @@ WHAT GOES TO THE REVIEW FILE (patrons/reports/KPY_new_patron_review_YYYYMMDD.txt
 
 USAGE
 -----
-    python kcu_new_patrons.py --dry-run                  # newest local workbook, preview only
-    python kcu_new_patrons.py                            # write load file + review file
-    python kcu_new_patrons.py --input-file "11.20.26_Library Accounts (5).xlsb"
-    python kcu_new_patrons.py --fetch                    # download from OneHub, build, archive on OneHub
-    python kcu_new_patrons.py --fetch --upload           # ...and upload to OCLC (scheduled run)
+    python kpy_new_patrons.py --dry-run                  # newest local workbook, preview only
+    python kpy_new_patrons.py                            # write load file + review file
+    python kpy_new_patrons.py --input-file "11.20.26_Library Accounts (5).xlsb"
+    python kpy_new_patrons.py --fetch                    # download from OneHub, build, archive on OneHub
+    python kpy_new_patrons.py --fetch --upload           # ...and upload to OCLC (scheduled run)
 
     Optional flags:
       --include-existing     Also load rows already in OCLC under another barcode
@@ -133,6 +133,8 @@ FALLBACK_CATEGORIES = [
 # Workbook headers (compared after trimming, dropping the trailing ":" and lowercasing)
 H_ID, H_LAST, H_FIRST, H_DIVISION, H_EMAIL = "id#", "last", "first", "division", "email"
 REQUIRED_HEADERS = [H_ID, H_LAST, H_FIRST, H_DIVISION, H_EMAIL]
+# Other spellings accepted for a header (after the same trimming and lowercasing)
+HEADER_ALIASES = {"id": H_ID}
 
 REVIEW_COLUMNS = [
     "source_file", "row", "barcode", "familyName", "givenName",
@@ -159,7 +161,8 @@ def _cell_text(value) -> str:
 
 
 def _norm_header(value) -> str:
-    return _cell_text(value).rstrip(":").strip().lower()
+    text = _cell_text(value).rstrip(":").strip().lower()
+    return HEADER_ALIASES.get(text, text)
 
 
 def clean_id(value: str) -> str:

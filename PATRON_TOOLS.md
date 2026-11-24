@@ -9,7 +9,7 @@ Comprehensive guide to patron management scripts for OCLC WMS.
 - [build_patron_updates.py - Updates from Exception Reports](#build_patron_updatespy---updates-from-exception-reports)
 - [check_source.py - Campus Source Values](#check_sourcepy---campus-source-values)
 - [strip_barcode_prefix.py - Remove a Barcode Prefix](#strip_barcode_prefixpy---remove-a-barcode-prefix)
-- [kcu_new_patrons.py - New KCU Patrons from a Workbook](#kcu_new_patronspy---new-kcu-patrons-from-a-workbook)
+- [kpy_new_patrons.py - New KCU Patrons from a Workbook](#kpy_new_patronspy---new-kcu-patrons-from-a-workbook)
 - [delete_expired_patrons.py - Delete Expired Patrons](#delete_expired_patronspy---delete-expired-patrons)
 - [idm_blank_patron_tool.py - Blank-Name Patron Review & Delete](#idm_blank_patron_toolpy---blank-name-patron-review--delete)
 - [Required Files](#required-files)
@@ -571,9 +571,9 @@ Expired patrons and WMS staff accounts are included; a barcode change does not d
 
 ---
 
-## kcu_new_patrons.py - New KCU Patrons from a Workbook
+## kpy_new_patrons.py - New KCU Patrons from a Workbook
 
-A step-by-step runbook for this tool is in [KCU_README.md](KCU_README.md).
+A step-by-step runbook for this tool is in [KPY_README.md](KPY_README.md).
 
 Builds an OCLC patron load file (46 columns, tab-delimited) for **new** KCU (KPY) patrons from the "Library Accounts" `.xlsb` workbook the Library Director uploads to OneHub. The other patron scripts start from an OCLC patron report; this one starts from campus data, so it is KCU-specific.
 
@@ -645,12 +645,12 @@ A category added to Sheet 2 also needs a line in `EXPIRATION_YEARS` at the top o
 
 ```bash
 python onehub_utils.py <KPY_ONEHUB_INBOX>     # optional: list the OneHub folder (read-only connection test)
-python kcu_new_patrons.py --fetch --dry-run   # download + preview; OneHub is left untouched
-python kcu_new_patrons.py --fetch             # build files, then archive the workbook on OneHub
+python kpy_new_patrons.py --fetch --dry-run   # download + preview; OneHub is left untouched
+python kpy_new_patrons.py --fetch             # build files, then archive the workbook on OneHub
 # review patrons/reloads/KPYnewpatrons_YYYYMMDD.txt, then
 python circ_patron_reload.py wx_kpy --upload-file patrons/reloads/KPYnewpatrons_YYYYMMDD.txt
 ```
-Scheduled (unattended) form: `python kcu_new_patrons.py --fetch --upload`. It exits 0 when there is nothing waiting and 1 on any error; on an error the workbook stays in the inbox folder so the next run picks it up.
+Scheduled (unattended) form: `python kpy_new_patrons.py --fetch --upload`. It exits 0 when there is nothing waiting and 1 on any error; on an error the workbook stays in the inbox folder so the next run picks it up.
 
 ### Review File
 
