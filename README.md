@@ -9,7 +9,7 @@ This repository provides utilities to:
 - **Process** patron records for reload operations (updates, barcode changes)
 - **Generate** patron delete files for expired accounts
 - **Manage** patron data with validation and safety checks
-- **Find & remove** blank-name "ghost" patron records via the OCLC IDM API
+- **Find & remove** blank "ghost" patron records created by OCLC patron provisioning, from a WMS Analytics report
 
 These tools are designed for library staff working with WMS circulation data, with varying levels of Python experience. Detailed documentation and examples are provided for each tool.
 
@@ -24,7 +24,7 @@ These tools are designed for library staff working with WMS circulation data, wi
 - **`strip_barcode_prefix.py`** - Build `patron_updates.txt` that removes a barcode prefix (e.g. `kc179467` -> `179467`) for patrons that already have the campus source pair
 - **`kpy_new_patrons.py`** - Build a load file for NEW KCU (KPY) patrons from the campus "Library Accounts" `.xlsb` workbook (optionally fetched from OneHub)
 - **`delete_expired_patrons.py`** - Generate delete files for expired patron accounts
-- **`idm_blank_patron_tool.py`** - Review/delete blank-name "ghost" patron records via the OCLC IDM (SCIM) API (not sFTP)
+- **`delete_blank_patrons.py`** - Generate a delete file for blank "ghost" patron records from the WMS Analytics "Patron Information Detail" report
 
 ### Helper Modules
 - **`sftp_utils.py`** - Shared SFTP connection and file transfer functions
@@ -47,7 +47,7 @@ These tools are designed for library staff working with WMS circulation data, wi
 
 ### Requirements
 - **Python 3.9+**
-- **Modules**: `paramiko`, `python-dotenv`, `pandas`, `requests`
+- **Modules**: `paramiko`, `python-dotenv`, `pandas`, `pyxlsb`
 
 Install dependencies:
 ```bash
@@ -190,17 +190,24 @@ python kpy_new_patrons.py --fetch
 python circ_patron_reload.py wx_kpy --upload-file patrons/reloads/KPYnewpatrons_YYYYMMDD.txt
 ```
 
-### Fix DUPLICATE_BARCODE_ERROR Load Failures (ghost IDM records)
+### Delete Blank Patron Records / Fix DUPLICATE_BARCODE_ERROR Load Failures
+Blank records are created when OCLC patron provisioning is left on. **Ask OCLC Support to turn it off first** (only OCLC can), or they keep coming back. They are not in the OCLC APIs or the sFTP patron files; the only source is WMS Analytics. Background and the full rule list: [PATRON_TOOLS.md → delete_blank_patrons.py](PATRON_TOOLS.md#delete_blank_patronspy---delete-blank-patron-records).
 ```bash
-# IDM API key required in .env as ABC_IDM_CLIENT_ID and ABC_IDM_CLIENT_SECRET
-# 1. Confirm each failed email resolves to one real record with the expected barcode, and get a worklist
-#    (patrons/idm_review/ABC_ppid_needed_*.tsv). The API cannot search ghosts, so it will not list them.
-python idm_blank_patron_tool.py wx_abc --review-exception reports/ABC/stats/ABC.[...].exception.[...].txt
+# Needs ABC_INSTITUTION_ID, ABC_CAMPUS_DOMAIN and ABC_CAMPUS_SOURCE_SYSTEM in .env (see sample.env)
+# 1. In WMS Analytics, run "Patron Information Detail" with the filters
+#      Patron Expired Flag is N   and   Patron Borrower Category is N/A
+#    Export as CSV and save it in this folder (e.g. "Patron Information Detail.csv"; a copy number is fine)
 
-# 2. In WMS Admin, for each email on the worklist: search Name, ID, Email -> open the "Not supplied" record
-#    -> Delete account. (Optional API batch path with --ppid-file / --delete: see PATRON_TOOLS.md)
+# 2. Preview, then write patrons/deletes/ABCblankpatronsdelete_MMDDYY.txt
+#    Only rows that are blank in every field and carry a campus source pair are kept; the rest are logged
+python delete_blank_patrons.py wx_abc --dry-run
+python delete_blank_patrons.py wx_abc
 
-# 3. Rebuild patron_updates.txt for just those patrons (values come from the exception rows) and reload
+# 3. Review the file and logs/ABCblankpatronsdelete_MMDDYY.log, then upload (requires confirmation)
+python delete_blank_patrons.py wx_abc --upload-file patrons/deletes/ABCblankpatronsdelete_MMDDYY.txt
+
+# 4. If a patron load failed with DUPLICATE_BARCODE_ERROR: once OCLC has processed the delete,
+#    rebuild patron_updates.txt for just those patrons (values come from the exception rows) and reload
 python build_patron_updates.py wx_abc --exception-file reports/ABC/stats/ABC.[...].exception.[...].txt
 python circ_patron_reload.py wx_abc --offline
 python circ_patron_reload.py wx_abc --upload-file patrons/reloads/ABCpatronreload.txt
@@ -226,17 +233,6 @@ python delete_expired_patrons.py wx_abc --offline --skip-wms-roles --skip-file -
 python delete_expired_patrons.py wx_abc --upload-file patrons/deletes/ABCpatronsdelete_MMDDYY.txt
 ```
 
-### Review and Delete Blank Patron Records Using check_list.txt Barcode or Email Entries
-```bash
-# Search OCLC IDM API patrons with no name data
-# IDM API key required in .env as ABC_IDM_CLIENT_ID and ABC_IDM_CLIENT_SECRET
-python idm_blank_patron_tool.py wx_abc --review check_list.txt
-
-# Open the review CSV and set confirm_delete=YES on the blank-name rows to remove
-# Delete confirmed blank patron records (requires confirmation)
-python idm_blank_patron_tool.py wx_abc --delete patrons/idm_review/ABC_idm_review_YYYYmmDD_HHmmSS.csv
-```
-
 ## File Organization
 
 The scripts automatically organize downloaded and processed files:
@@ -244,9 +240,8 @@ The scripts automatically organize downloaded and processed files:
 ```
 wms-circ-tools/
 ├── patrons/
-│   ├── deletes/                # Generated delete files 
+│   ├── deletes/                # Generated delete files (expired patrons and blank patron records)
 │   ├── downloads/              # Patron files downloaded by reload/delete scripts, or hand-edited copies
-│   ├── idm_review/             # Generated output from blank patron tool
 │   ├── reloads/                # Generated reload files
 │   └── reports/                # Generated reports from patron scripts (skipped-patron and source-review files)
 ├── openrefine/                 # OpenRefine histories / export option codes (reference specs, tracked)

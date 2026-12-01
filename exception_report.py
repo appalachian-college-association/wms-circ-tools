@@ -4,7 +4,7 @@ exception_report.py
 -------------------
 Parse OCLC patron-load exception reports.
 
-Used by: build_patron_updates.py, idm_blank_patron_tool.py
+Used by: build_patron_updates.py
 
 HOW AN EXCEPTION FILE IS STRUCTURED
 Each failure is two lines. The first names the error, e.g.

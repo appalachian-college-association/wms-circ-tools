@@ -30,6 +30,9 @@ reports/
 # --- Campus workbooks (patron data) ---
 *.xlsb
 
+# --- WMS Analytics exports (patron data; read by delete_blank_patrons.py) ---
+Patron Information Detail*.csv
+
 # --- Local-only utilities ---
 onehub_utils.py
 lookup.txt

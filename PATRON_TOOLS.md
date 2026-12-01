@@ -11,7 +11,7 @@ Comprehensive guide to patron management scripts for OCLC WMS.
 - [strip_barcode_prefix.py - Remove a Barcode Prefix](#strip_barcode_prefixpy---remove-a-barcode-prefix)
 - [kpy_new_patrons.py - New KCU Patrons from a Workbook](#kpy_new_patronspy---new-kcu-patrons-from-a-workbook)
 - [delete_expired_patrons.py - Delete Expired Patrons](#delete_expired_patronspy---delete-expired-patrons)
-- [idm_blank_patron_tool.py - Blank-Name Patron Review & Delete](#idm_blank_patron_toolpy---blank-name-patron-review--delete)
+- [delete_blank_patrons.py - Delete Blank Patron Records](#delete_blank_patronspy---delete-blank-patron-records)
 - [Required Files](#required-files)
 - [patron_updates.txt Format](#patron_updatestxt-format)
 - [Advanced Usage](#advanced-usage)
@@ -72,7 +72,7 @@ These utility modules provide shared functionality across all patron tools. You 
 - `parse_exception_report(path)` - Returns one `Failure` per "Error occurred..." block, with `error_type` (`COMPLETE_CREATE_FAILURE`, `DUPLICATE_BARCODE_ERROR`, or `OTHER`) and the echoed record's values by reload column name (`barcode`, `idAtSource`, `sourceSystem`, `givenName`, `familyName`, `username`, ...)
 - `count_by_type(failures)` - Counts per error type
 
-**Why this matters**: OCLC echoes each rejected record as a 46-column tab row in the same order as `headers_formattedpatron.txt`, so `build_patron_updates.py` and `idm_blank_patron_tool.py --review-exception` can read barcodes and emails from it by name instead of guessing positions.
+**Why this matters**: OCLC echoes each rejected record as a 46-column tab row in the same order as `headers_formattedpatron.txt`, so `build_patron_updates.py` can read barcodes and emails from it by name instead of guessing positions.
 
 ---
 
@@ -417,7 +417,7 @@ python circ_patron_reload.py wx_abc --offline --use-source-value --upload-test  
 - `patron_barcode_new` = the *incoming* barcode from the exception row (the barcode your load tried to set). If the row cannot be read positionally, the old barcode is kept and a warning is logged.
 - `Patron_User_ID_At_Source` / `Patron_Source_System` are cleaned with the same first-part-of-pipe logic `circ_patron_reload.py --use-source-value` uses, so the values are identical to a normal reload.
 
-**`DUPLICATE_BARCODE_ERROR` rows** (an update matched a "ghost" record by idAtSource and could not give it the barcode) need no lookup at all: the echoed row already holds `barcode`, `idAtSource`, and `sourceSystem`, so they are copied straight into `patron_updates.txt` with `patron_barcode_old = patron_barcode_new`. A file containing only these rows does not need a patron report. Delete the ghost records first (see `idm_blank_patron_tool.py --review-exception`), then reload. Rows with any other error text are logged and skipped.
+**`DUPLICATE_BARCODE_ERROR` rows** (an update matched a blank "ghost" record by idAtSource and could not give it the barcode) need no lookup at all: the echoed row already holds `barcode`, `idAtSource`, and `sourceSystem`, so they are copied straight into `patron_updates.txt` with `patron_barcode_old = patron_barcode_new`. A file containing only these rows does not need a patron report. Delete the blank records first (see `delete_blank_patrons.py`), wait for OCLC to process the delete, then reload. Rows with any other error text are logged and skipped.
 
 ### Output
 
@@ -436,7 +436,7 @@ Because `circ_patron_reload.py` does an inner match on `patron_barcode_old`, the
 
 **"No COMPLETE_CREATE_FAILURE entries found"** - the newest exception file has a different kind of error; pass `--exception-file` for the one you want.
 
-**"N username(s) had no match in the patron report"** - the patron report may be older than the failing load, the username may differ from `Patron_Username`/`Patron_Email_Address`, or the record may exist only in IDM (see `idm_blank_patron_tool.py`).
+**"N username(s) had no match in the patron report"** - the patron report may be older than the failing load, the username may differ from `Patron_Username`/`Patron_Email_Address`, or the patron may not be in WMS Circulation at all (for blank records created by patron provisioning, see `delete_blank_patrons.py`).
 
 ---
 
@@ -928,216 +928,158 @@ Type 'yes' to upload, 'no' to cancel:
 
 ---
 
-## idm_blank_patron_tool.py - Blank-Name Patron Review & Delete
+## delete_blank_patrons.py - Delete Blank Patron Records
 
-Finds and (optionally) deletes "blank-name" patron records -- the ghost records
-that cause duplicate-barcode errors on reload -- by looking them up directly in
-WMS through OCLC's Identity Management (IDM) API.
+Builds a patron delete file for the blank "ghost" patron records that OCLC patron provisioning creates, using the WMS Analytics report **Patron Information Detail** as the source. Optionally uploads it.
 
-### How This Tool Is Different
+### What the Blank Records Are
 
-Unlike every other script in this repo, this tool does **not** use OCLC SFTP. It
-talks to OCLC over a web API (SCIM/IDM) using OAuth2, which requires a different
-kind of credential (a **WSKey**: a Client ID + Client Secret) than your SFTP
-`_USER`/`_PASS` values.
+A blank record has no name, no barcode, no borrower category, and no email address. All it carries is a campus source pair: `User ID at Source` = an email address on your campus domain, and `Source System` = your campus identity provider. When a patron load later sends the same source pair for the real patron, OCLC matches the blank record instead, cannot give it the barcode (the real record owns it), and the load fails with `DUPLICATE_BARCODE_ERROR`.
 
-**Why it exists**: Records created directly in WMS Admin (not through a
-source-system data load) can end up with no name attached. These blank records
-don't appear in your `Circulation_Patron_Report_Full` download, so the other
-tools can't see them -- but they still collide on barcode when you reload
-patrons with source values, causing a duplicate-barcode error. This tool lets
-you check specific barcodes/emails against WMS so you can find and remove them
-before a reload.
+What OCLC has confirmed:
 
-**One record at a time**: The API can only look up a single barcode or email at
-a time -- there's no "give me every blank record" option. That's why this tool
-works from a list you provide, rather than scanning everything automatically.
+1. **Cause.** Blank records are created when patron provisioning is set to "ON" in OCLC-managed configuration.
+2. **Only OCLC can turn it off.** The setting is not available to library staff or admins. OCLC can configure ongoing patron provisioning for Tipasa libraries, but for most WMS libraries provisioning is not available for creating valid patrons and is meant to be active only briefly, for SAML account testing. Sometimes it is left on by mistake. While it is on, a blank record is created each time someone enters an email address on the SAML WAYFette that is mistyped or has no matching source values.
+3. **Where to find them.** Blank records are not in the OCLC APIs or in the sFTP circulation patron data (`Circulation_Patron_Report_Full`). They can be found only in the WMS Analytics report **Patron Information Detail**.
 
-### Prerequisites
+> **Contact OCLC first.** Ask OCLC Support to turn patron provisioning off for your institution. Until they do, new blank records keep appearing and you will be deleting them again after every cleanup.
 
-Add these to your `.env` file (separate from your SFTP credentials), keyed by
-your library symbol (the part after the underscore, uppercased):
+### Step 1 - Export the Report from WMS Analytics
 
-```env
-ABC_IDM_CLIENT_ID=your-wskey-client-id
-ABC_IDM_CLIENT_SECRET=your-wskey-client-secret
+Run **Patron Information Detail** with these two filters:
+
+| Filter | Value | Note |
+|--------|-------|------|
+| Patron Expired Flag | `N` | Default |
+| Patron Borrower Category | `N/A` | Select manually |
+
+Export as CSV and save the file in the project folder. Keep the name the browser gives it; a copy number is fine (`Patron Information Detail.csv`, `Patron Information Detail (1).csv`). If there are several, the most recently modified one is used. The report contains patron email addresses and is listed in `.gitignore`.
+
+The export starts with the filters that were applied, then the header row:
+
+```
+"Applied filters:
+Patron Expired Flag is N
+Patron Borrower Category is N/A"
+
+Patron Given Name,Patron Family Name,Patron Gender,...
 ```
 
-The tool reuses your existing `ABC_INSTITUTION_ID` value -- the IDM API calls
-this the "registry ID" and it's the same number. You must have a WSKey issued by
-OCLC with the Identity Management **SCIM** scopes enabled (`SCIM:read_user` for
-review, `SCIM:delete_user` for delete).
+The script checks that both filters are listed and stops if either is missing.
 
-> **Note**: The OAuth token request uses the standard client-credentials pattern
-> with HTTP Basic authentication. If the first run fails with a `401` on the
-> token step, confirm with OCLC whether your WSKey expects the client
-> credentials as a Basic auth header (what this tool sends) or in the request
-> body, and that SCIM scopes are enabled.
-
-### Basic Usage
+### Step 2 - Build the Delete File
 
 ```bash
-# Step 1 - review (read-only)
-python idm_blank_patron_tool.py <lib_code> --review <input_file>
-
-# Step 2 - delete (destructive, after editing the review CSV)
-python idm_blank_patron_tool.py <lib_code> --delete <review_csv>
+python delete_blank_patrons.py <lib_code> [options]
 ```
 
 **Required**:
 - `lib_code` - Your library code (e.g., `wx_abc`)
-- Exactly one of `--review` or `--delete` (they are mutually exclusive)
+- In `.env`: `ABC_INSTITUTION_ID`, `ABC_CAMPUS_DOMAIN`, and `ABC_CAMPUS_SOURCE_SYSTEM` (the same campus values `check_source.py` uses; see `sample.env`)
+
+```bash
+# Preview: lists the rows that would be deleted and why every other row is skipped. Writes nothing.
+python delete_blank_patrons.py wx_abc --dry-run
+
+# Write patrons/deletes/ABCblankpatronsdelete_MMDDYY.txt (no upload)
+python delete_blank_patrons.py wx_abc
+```
 
 ### CLI Flags
 
 | Flag | Type | Description | Default |
 |------|------|-------------|---------|
-| `--review` | path | Text file of barcodes/emails/usernames/PPIDs, one per line (read-only) | — |
-| `--delete` | path | A reviewed CSV from a previous `--review` run | — |
-| `--output-dir` | path | Where review and delete-log CSVs are written | `patrons/idm_review` |
+| `--input-file` | path | Report to read | Newest `Patron Information Detail*.csv` in the project folder |
+| `--domain` | string | Campus email domain | `ABC_CAMPUS_DOMAIN` in `.env` |
+| `--source-system` | string | Campus sourceSystem value | `ABC_CAMPUS_SOURCE_SYSTEM` in `.env` |
+| `--output-dir` | path | Base output directory (file goes in its `deletes/` subfolder) | `patrons` |
+| `--headers-file` | path | Delete file headers | `headers_deletes.txt` |
+| `--dry-run` | flag | Show what would be deleted and skipped; write nothing | Off |
+| `--upload` | flag | Build the file, then upload to `/xfer/wms/in/pdelete` (asks for confirmation) | Off |
+| `--upload-file` | path | Upload an already-built blank-patron delete file as-is; no report is read (asks for confirmation) | — |
 
-**Note**: `--review` and `--delete` are mutually exclusive, and one is required.
+### Which Rows Are Kept
 
-### Two-Step Safety Workflow
+A row goes into the delete file only if **every** rule below holds. Anything else is skipped, and the log names the first rule the row failed.
 
-This follows the same review-then-confirm pattern as `delete_expired_patrons.py`.
+| Rule | Columns |
+|------|---------|
+| Must be `N/A` | Given Name, Family Name, Barcode, Borrower Category, Street Address 1, Street Address 2, City/Locality, State/Province, Postal Code, Country, Address Type, Phone Number, Phone Type, Email Address, Email Address Type, Home Branch Name, Membership Policy Name, Membership Status, Custom Category 1-4, ILL Patron Type, ILL Pickup Location, Public Notes, Staff Notes |
+| Must be empty | Date of Birth, Expiration Date, Suspended Until Date, Membership Start Date, Membership Expiration Date |
+| Must be `U` | Gender |
+| Must be `N` | Expired Flag, Verified Flag, Blocked Flag, ILL Approved Flag, ILL Blocked Flag |
+| Must be `OCLC application` | Last Modified User |
+| Must hold one campus source pair | User ID At Source (an address on the campus domain) + Source System (the campus sourceSystem; a trailing slash is ignored) |
+| Must equal the campus User ID At Source | ILL Identifier |
 
-**Step 1 — Review** (safe, read-only, changes nothing):
+(Every column name in the report starts with `Patron`; it is left off above.)
 
-```bash
-python idm_blank_patron_tool.py wx_abc --review check_list.txt
-```
+**Source values.** `Patron User ID At Source` and `Patron Source System` can each hold several pipe-delimited values, paired by position.
+- Pairs on OCLC's own source system (`urn:mace:oclc:idm:...`) are ignored. A row that has only those is skipped - these are records created in WMS, such as the "Default User for ..." accounts and test accounts.
+- If a row has a campus pair alongside OCLC IDM pairs, only the campus pair is used.
+- A row with a different number of values in the two columns, or with more than one campus pair, is skipped with a `REVIEW MANUALLY` warning.
 
-`check_list.txt` is a plain text file you create, with one value per line. Each
-line can be a barcode, an email address, an OCLC username, or a principal ID
-(PPID). For example:
-```
-270236
-acbethany
-knedrow@example.edu
-```
-This writes a CSV report to `patrons/idm_review/ABC_idm_review_YYYYMMDD_HHMMSS.csv`
-showing what was found for each value, including a `blank_name` (Yes/No) column.
+The rules are listed at the top of `delete_blank_patrons.py` (`NA_COLUMNS`, `EMPTY_COLUMNS`, `FIXED_VALUES`) if OCLC changes the report.
 
-**Step 2 — Delete** (destructive, requires manual sign-off twice):
-
-```bash
-python idm_blank_patron_tool.py wx_abc --delete patrons/idm_review/ABC_idm_review_YYYYMMDD_HHMMSS.csv
-```
-
-Open the review CSV from Step 1 in Excel. For each row where `blank_name = Yes`
-that you want removed, type `YES` (all capitals) into the `confirm_delete`
-column, then save. The tool deletes **only** rows where **both**
-`blank_name = Yes` **and** `confirm_delete = YES` (and a non-empty
-`principal_id`), and it prints the exact list and asks you to type `yes` one more
-time before deleting anything.
-
-### How Lookups Work
-
-For each value, the tool tries in order:
-1. If the value looks like a PPID/UUID, it looks the record up directly by
-   principal ID (`GET /Users/{id}`) -- useful for records identifiable only by
-   the username/PPID visible in a WMS Admin record's URL.
-2. Otherwise it searches `External_ID` (matches a barcode **or** a
-   correlation/source-system ID), then `EMAIL_ADDRESS`, stopping at the first
-   match. A value is matched by `External_ID` first even if it contains `@`,
-   since correlation IDs can look like emails.
-
-If more than one record matches, the row is flagged `MULTIPLE MATCHES FOUND` for
-manual review. Calls are paced at ~0.6s each to stay under OCLC's 120 req/min
-limit.
-
-### Review From an Exception Report (`--review-exception`)
-
-WVB's campus identity provider keeps creating "ghost" IDM records: `User ID at source` = the patron's `@bethanywv.edu` email, sourceSystem = `https://sts.windows.net/...`, and nothing else - no name, no barcode. The real patron record carries an OCLC GUID correlation. A reload that sends the campus pair matches the ghost, tries to give it the barcode, and fails with `DUPLICATE_BARCODE_ERROR`. The fix is to delete the ghost and reload; OCLC then matches the real record by barcode and adds the campus correlation.
-
-```bash
-python data_fetcher.py wx_abc --stats --recent 2
-# 1. Confirm the pattern: every failed email should resolve to ONE real record with the expected barcode
-python idm_blank_patron_tool.py wx_abc --review-exception reports/ABC/stats/ABC.D20260908.T1015.ABCpatronreload.exception.2026-09-08_101954.txt
-#   -> patrons/idm_review/ABC_idm_review_YYYYMMDD_HHMMSS.csv   (one row per record found)
-#   -> patrons/idm_review/ABC_ppid_needed_YYYYMMDD_HHMMSS.tsv  (worklist: email, expected name, expected barcode)
-# 2. Delete the ghosts in WMS Admin (see "Ghosts are not searchable" below)
-# 3. Rebuild patron_updates.txt for just the failed patrons and reload them
-python build_patron_updates.py wx_abc --exception-file reports/ABC/stats/ABC.D20260908.T1015.ABCpatronreload.exception.2026-09-08_101954.txt
-python circ_patron_reload.py wx_abc --offline
-python circ_patron_reload.py wx_abc --upload-file patrons/reloads/ABCpatronreload.txt
-```
-
-How it decides:
-- For each failed record, the `idAtSource` email is searched with **both** API filters (`External_ID`, then `EMAIL_ADDRESS`) and **every** record returned gets its own CSV row.
-- `delete_candidate = Yes` when the record has a **blank name**, or its name **differs** from the exception row **and** it has **no barcode**.
-- A record that carries a barcode is treated as the real patron and is **never** pre-flagged, even with a blank or different name; its note says `has barcode ... manual review`.
-- `--delete` accepts a row only when `confirm_delete = YES` **and** (`blank_name = Yes` **or** `delete_candidate = Yes`) **and** it has a `principal_id`, then still asks you to type `yes`.
-
-**Ghosts are not searchable - delete them in WMS Admin.** Tested against WVB's WSKey (2026-09-08): `External_ID` matches barcodes only and `EMAIL_ADDRESS` matches the `emails` attribute only, so a ghost (no barcode, no email attribute, just a correlation) is invisible to search; only the real patron comes back. The API has no list or wildcard query either. A ghost can be fetched **only by its PPID**, and nothing OCLC sends us contains that PPID.
-
-What the review run gives you anyway: confirmation that each failed email resolves to exactly one real record with the expected barcode and name (so the failure really is the ghost pattern and the "Not supplied" record is safe to remove), and a worklist:
-
-```
-patrons/idm_review/ABC_ppid_needed_YYYYMMDD_HHMMSS.tsv
-email	expected_given_name	expected_family_name	expected_barcode	ppid
-```
-
-**Recommended:** work down that list in WMS Admin - search **Name, ID, Email** for the address, open the **Not supplied** record, check *Account information* shows the campus sourceSystem + the email as User ID at source, and click **Delete account**. Since you are already on the record, this is faster than copying its PPID.
-
-**Optional batch path:** if you would rather delete through the API (large batch, or you want the delete log CSV), paste each ghost's PPID (**WMS diagnostics → Namespace/PPID**) into the `ppid` column and re-run:
-
-```bash
-python idm_blank_patron_tool.py wx_abc --review-exception <exception file> --ppid-file patrons/idm_review/ABC_ppid_needed_YYYYMMDD_HHMMSS.tsv
-```
-Emails with a PPID are fetched directly and judged against the exception row (a ghost comes back blank-name, no barcode → `delete_candidate = Yes`); rows with a blank or non-UUID `ppid` are skipped. Then confirm with YES and `--delete` as usual. The CSV shows the fetched record's name and barcode, so a mis-pasted PPID pointing at a real patron is visible before you type YES - and `--delete` refuses any record that has a barcode.
-
-### Review CSV Columns
-
-| Column | Meaning |
-|--------|---------|
-| `searched_value` | The value from your input file |
-| `search_type` | Which filter matched (`External_ID`, `email`, direct lookup, or "no match") |
-| `match_found` | `Yes`/`No` |
-| `principal_id` | The record's PPID (required for deletion) |
-| `institution_id` | Registry ID on the record |
-| `given_name`, `family_name` | Name fields (blank on ghost records) |
-| `oclc_username` | OCLC login username |
-| `source_system`, `id_at_source` | Correlation info, if present |
-| `created`, `last_modified` | Record timestamps |
-| `blank_name` | `Yes` if both name fields are empty |
-| `confirm_delete` | **You fill this in** — type `YES` to authorize deletion |
-| `notes` | Warnings (e.g. multiple matches, search errors) or the reason for the `delete_candidate` decision |
-| `barcode`, `emails` | Barcode and email addresses on the record, if the API returns them (`--review-exception`) |
-| `expected_given_name`, `expected_family_name`, `expected_barcode` | Values from the exception row being checked (`--review-exception`) |
-| `name_matches` | `Yes` if the record's given+family name equals the exception row (case-insensitive) |
-| `has_campus_correlation` | `Yes` if the searched email appears as one of the record's `idAtSource` values |
-| `delete_candidate` | `Yes` if the record meets the delete rule above; `--delete` honours this **or** `blank_name` |
-
-### Output Location
+### Output
 
 ```
 patrons/
-└── idm_review/
-    ├── ABC_idm_review_YYYYMMDD_HHMMSS.csv       # From --review
-    └── ABC_idm_delete_log_YYYYMMDD_HHMMSS.csv   # From --delete (audit log)
+└── deletes/
+    └── ABCblankpatronsdelete_MMDDYY.txt   # MMDDYY = today; rewritten on every run
+logs/
+└── ABCblankpatronsdelete_MMDDYY.log       # every kept, skipped, and duplicate row
 ```
+
+The file uses the layout in `headers_deletes.txt`. `barcode` and `illId` are blank; OCLC identifies each record by `sourceSystem` + `idAtSource`:
+
+```
+institutionId	barcode	sourceSystem	idAtSource	illId
+12345		https://sts.windows.net/<tenant-id>/	jdoe@abc.edu	
+```
+
+A source pair that appears on more than one report row is written once. If no row matches, no file is written.
+
+### Step 3 - Review and Upload
+
+Open the delete file and the log. Check that the skipped rows are ones you expect to keep, then upload:
+
+```bash
+# Upload the reviewed file as-is (requires confirmation)
+python delete_blank_patrons.py wx_abc --upload-file patrons/deletes/ABCblankpatronsdelete_MMDDYY.txt
+
+# Or rebuild from the report and upload in one step (requires confirmation)
+python delete_blank_patrons.py wx_abc --upload
+```
+
+Both show the same confirmation prompt as `delete_expired_patrons.py` and upload only after you type `yes`. `--upload-file` first checks that the header matches `headers_deletes.txt` and that every row has an institution ID, both source values, and **no** barcode.
+
+Use this script's `--upload-file` for these files, not the one in `delete_expired_patrons.py`: that one refuses rows without a barcode.
+
+After OCLC processes the delete (download the result with `python data_fetcher.py wx_abc --stats --recent 2`), run the Analytics report again to confirm the blank records are gone. Then reload any patrons that failed with `DUPLICATE_BARCODE_ERROR`; see [build_patron_updates.py](#build_patron_updatespy---updates-from-exception-reports).
 
 ### Troubleshooting
 
-**"Missing required .env values"**:
-- Add `ABC_IDM_CLIENT_ID`, `ABC_IDM_CLIENT_SECRET`, and `ABC_INSTITUTION_ID`
-  (replace `ABC` with your uppercase symbol)
+**"No "Patron Information Detail.csv" found"**:
+- Save the Analytics CSV export in the project folder (the folder you run the script from), or pass `--input-file`
 
-**"Failed to get access token (status 401)"**:
-- Verify the WSKey Client ID/Secret are correct
-- Confirm with OCLC that the WSKey has SCIM scopes enabled
-- Confirm whether OCLC expects Basic auth vs. request-body credentials
+**"The report was not run with the required filter(s)"**:
+- Re-run the report in WMS Analytics with **Patron Expired Flag is N** and **Patron Borrower Category is N/A**, and export again. Extra filters are allowed and are logged
 
-**"No rows are marked for deletion"**:
-- A row needs `blank_name = Yes` **and** `confirm_delete = YES` (all capitals),
-  plus a non-empty `principal_id`, to be deleted
+**"no header row starting with "Patron Given Name" was found"** / **"Column(s) not found in the report"**:
+- The file is not a CSV export of Patron Information Detail, or columns were removed from the report before exporting. Export the report with all of its columns
 
-**A record you know exists isn't found**:
-- Records with no barcode, no correlation ID, and no email are invisible to
-  search. Use the PPID from the record's WMS Admin URL as the input value
-  instead (the tool will look it up directly)
+**"Campus source settings not found"**:
+- Add `ABC_CAMPUS_DOMAIN` and `ABC_CAMPUS_SOURCE_SYSTEM` to `.env` (replace `ABC` with your uppercase symbol), or pass `--domain` / `--source-system`
+
+**"No blank patron records found"** when the report clearly has blank rows:
+- Read the "Skipped row" lines. If they all say `no campus source pair`, the campus domain or sourceSystem in `.env` does not match the report, or `lib_code` is for a different library than the report
+
+**"REVIEW MANUALLY"** (warning):
+- The row's source values could not be paired safely. Look the record up in WMS Admin by its User ID at Source and delete it there if it is blank
+
+**"--upload-file line N has a barcode"**:
+- The file is not a blank-patron delete file. Expired-patron delete files are uploaded with `delete_expired_patrons.py --upload-file`
 
 ---
 

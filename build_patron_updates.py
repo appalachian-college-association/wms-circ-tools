@@ -20,8 +20,8 @@ Two kinds of load failure are handled:
 2. DUPLICATE_BARCODE_ERROR (on update)
    OCLC matched the incoming idAtSource/sourceSystem to a different ("ghost")
    record and could not give it the barcode because the real record owns it.
-   After the ghost is deleted (see idm_blank_patron_tool.py --review-exception),
-   the same patrons simply need to be loaded again. The echoed row already holds
+   After the ghost is deleted (see delete_blank_patrons.py) and OCLC has
+   processed the delete, the same patrons simply need to be loaded again. The echoed row already holds
    barcode, idAtSource and sourceSystem, so these rows are copied straight into
    patron_updates.txt with no patron-report lookup.
 
@@ -431,7 +431,7 @@ def _print_summary(rows: list, not_found: list, type_counts: dict,
         print("  2. The username in the exception report matches Patron_Username")
         print("     or Patron_Email_Address (including domain).")
         print("  3. The patron exists in WMS Circulation at all - the failure may")
-        print("     be an IDM-only record (see idm_blank_patron_tool.py).")
+        print("     be a blank provisioning record (see delete_blank_patrons.py).")
 
     print()
     if rows:
