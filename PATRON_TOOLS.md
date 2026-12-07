@@ -453,7 +453,7 @@ This script replaces the OpenRefine history in `openrefine/WVBpatron_check_sourc
 Per library symbol, in `.env`:
 ```env
 WVB_CAMPUS_DOMAIN=bethanywv.edu
-WVB_CAMPUS_SOURCE_SYSTEM=https://sts.windows.net/e7f0b6cf-3723-46f1-a1ea-e81e6753374d/
+WVB_CAMPUS_SOURCE_SYSTEM=https://sts.windows.net/[campus value]/
 ```
 `--domain` / `--source-system` on the command line override these.
 
